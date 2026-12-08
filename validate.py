@@ -10,6 +10,7 @@ from pathlib import Path
 import pandas as pd
 from common import BUILDERS, LABEL, LEARNED, load_deals, scores
 
+# C is the inverse L2 penalty (larger C shrinks less). ess is the Bayes net prior's strength in pseudo-deals.
 C_GRID = [0.01, 0.03, 0.1, 0.3, 1, 3, 10]
 ESS_GRID = [1, 5, 10, 20, 50]
 
@@ -35,19 +36,22 @@ rows = []
 for name, grid in GRIDS.items():
     for params in grid:
         p = BUILDERS[name](params).fit(train).predict(val)
+        # "all" is a Series of Trues with val's index, so it uses the same .loc and p[mask] path as friendly.
         for subgroup, mask in [("all", val.index == val.index), ("friendly", val["friendly"])]:
             rows.append({"model": name, "params": json.dumps(params), "subgroup": subgroup,
                          **scores(val.loc[mask, LABEL].to_numpy(), p[mask])})
 grid = pd.DataFrame(rows)
 
-# pick each model's setting by Brier on all validation deals
+# One setting per model: lowest Brier on all validation deals. Friendly scores are kept but don't choose.
 best = (grid[grid["subgroup"] == "all"].sort_values("brier").drop_duplicates("model").set_index("model"))
+# Both subgroups, restricted to that winning params JSON.
 chosen = grid[grid.apply(lambda r: r["params"] == best.loc[r["model"], "params"], axis=1)]
 
 Path("results").mkdir(exist_ok=True)
 grid.round(4).to_csv("results/val_grid.csv", index=False)
 chosen.round(4).to_csv("results/val_metrics.csv", index=False)
 
+# Baselines and the fee leakage check are scored above, but they can't be picked as the test model.
 primary = best.loc[LEARNED, "brier"].idxmin()
 frozen = {"params": {m: json.loads(best.loc[m, "params"]) for m in GRIDS}, "primary": primary}
 Path("results/frozen.json").write_text(json.dumps(frozen, indent=2))

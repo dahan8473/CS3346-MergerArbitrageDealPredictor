@@ -202,6 +202,7 @@ class Dashboard(tk.Tk):
                     transform=ax.get_xaxis_transform())
         line, = ax.plot(cy["year"], cy["completion_rate"], color=BLUE, lw=2, marker="o", ms=8,
                         markeredgecolor=SURFACE, markeredgewidth=2)
+        # Invisible dots, fatter than the markers, so each year has a hover target.
         pts = [ax.scatter([y], [r], s=200, alpha=0) for y, r in zip(cy["year"], cy["completion_rate"])]
         add_hover(chart.fig, ax, pts, [f"{y}: {r:.1%} of {n} deals completed\nhostile share {h:.1%}"
                                        for y, r, n, h in zip(cy["year"], cy["completion_rate"], cy["deals"], cy["hostile_share"])])
@@ -263,6 +264,7 @@ class Dashboard(tk.Tk):
             ax.plot([0, 1], [0, 1], color=GRID, lw=1.5, ls="--")
             ax.text(0.97, 0.92, "perfect calibration", rotation=45, ha="right", color=TEXT2, fontsize=8)
             for name, color in zip(chosen, [BLUE, ORANGE, AQUA]):
+                # rank() breaks ties so qcut still makes 6 bins when many deals share a probability.
                 bins = pd.qcut(pred[f"p_{name}"].rank(method="first"), 6, labels=False)
                 g = pred.groupby(bins).agg(p=(f"p_{name}", "mean"), y=("completion", "mean"), n=("completion", "size"))
                 ax.plot(g["p"], g["y"], color=color, lw=2, marker="o", ms=8, markeredgecolor=SURFACE,
@@ -314,6 +316,7 @@ class Dashboard(tk.Tk):
         heads = ["Deal no", "Year", "Outcome", "Attitude", f"P(complete) {self.primary}", "P(complete) market"]
         tree = ttk.Treeview(tf, columns=cols, show="headings", height=20)
         for c, h in zip(cols, heads):
+            # The default arg binds this column now. A bare lambda would sort every header by the last column.
             tree.heading(c, text=h, command=lambda c=c: sort_by(c))
             tree.column(c, width=190 if c.startswith("p_") else 80, anchor="center")
         sb = ttk.Scrollbar(tf, orient="vertical", command=tree.yview)

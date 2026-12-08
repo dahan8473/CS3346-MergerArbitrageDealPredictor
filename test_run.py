@@ -16,6 +16,7 @@ import pandas as pd
 from common import (BUILDERS, GROUP, LABEL, bootstrap_brier, bootstrap_brier_diff, load_deals, scores)
 
 frozen = json.loads(Path("results/frozen.json").read_text())
+# "frozen" on the tag, "frozen-2-gabc123" on a later commit, a raw hash if the tag isn't an ancestor.
 version = subprocess.run(["git", "describe", "--tags", "--always", "--dirty"], capture_output=True, text=True).stdout.strip()
 if not version.startswith("frozen"):
     print(f"warning: running from {version}, not the frozen tag")
@@ -54,6 +55,7 @@ for name, p in preds.items():
             y, g = test.loc[mask, LABEL].to_numpy(), test.loc[mask, GROUP].to_numpy()
             diff, lo, hi = bootstrap_brier_diff(y, p[mask], preds[ref][mask], g)
             rows.append({"model": name, "vs": ref, "subgroup": sub, "brier_diff": diff, "lo": lo, "hi": hi,
+                         # hi < 0: even the high end of the interval is a lower Brier than the baseline.
                          "clear_win": hi < 0})
 diffs = pd.DataFrame(rows)
 
@@ -68,6 +70,7 @@ completion_by_year = df.groupby(["year", "split"]).agg(deals=(LABEL, "size"), co
 
 # what the models learned, fitted on 2015-2021
 coefs = models["LR market + features"].coefficients().rename("coef").reset_index().rename(columns={"index": "input"})
+# One row per parent combination: P(node = state | those parents). completion and market are the nodes with parents.
 cpd_rows = []
 for node in ["completion", "market"]:
     cpd = models["Bayes net (expert)"].model.get_cpds(node)

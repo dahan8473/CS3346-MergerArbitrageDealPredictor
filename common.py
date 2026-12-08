@@ -10,6 +10,7 @@ from sklearn.metrics import roc_auc_score
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
+# pgmpy prints a FutureWarning on import. Silence it so the script's own counts stay readable.
 warnings.filterwarnings("ignore", category=FutureWarning, module="pgmpy")
 from pgmpy.estimators import TreeSearch
 from pgmpy.inference import VariableElimination
@@ -21,6 +22,8 @@ LABEL = "completion"
 # bidders for the same target are not independent deals, so the bootstrap resamples targets, not rows
 GROUP = "Target 6-digit CUSIP"
 
+# Industries where a regulator can block the deal (Fed, insurance, FERC, FCC, FDA, DoD, DOT).
+# Logistic regression keeps one flag per sector. The Bayes net ORs them into a single "regulated" node.
 SECTOR_FLAGS = ["banks", "insurance", "utilities", "telecom_media", "pharma_health", "defense", "airlines"]
 FEATURES = [
     "hostile", "tender", "go_shop", "financial_buyer", "foreign_acquirer", "toehold",
@@ -89,7 +92,9 @@ class RawMarket:
 
 class LogReg:
     """L2 logistic regression on the market inputs, the deal features, or both.
-    Market-only is the calibrated market baseline: it learns how to read the spread."""
+    Market-only is the calibrated market baseline: it learns how to read the spread.
+    C is the inverse penalty, so a smaller C shrinks harder. fit() standardizes inputs first,
+    so coefficients() come out per standard deviation."""
     def __init__(self, use_market, use_features, C=1.0, use_fees=False):
         self.use_market, self.use_features, self.use_fees = use_market, use_features, use_fees
         self.params = {"C": C}
@@ -122,7 +127,8 @@ class LogReg:
 class BayesNet:
     """Discrete Bayes net over binned deal features, BDeu prior, exact inference by variable elimination.
     structure="expert": hand-drawn edges (see EXPERT_EDGES).
-    structure="tan": tree-augmented naive Bayes, the feature tree learned from training data."""
+    structure="tan": tree-augmented naive Bayes, the feature tree learned from training data.
+    ess is the prior's equivalent sample size. A larger ess pulls a sparse bin toward uniform."""
 
     # completion depends on the bid attitude, the deal form and regulatory exposure;
     # the market price is read as evidence about completion, and also reacts to the attitude directly
@@ -183,6 +189,7 @@ class BayesNet:
     def predict(self, df):
         D = self.discretize(df)[self.evidence_nodes]
         cache = {}
+        # Repeated evidence rows share one query. Variable elimination is the slow step.
         out = np.empty(len(D))
         for i, row in enumerate(D.itertuples(index=False)):
             if row not in cache:
@@ -221,6 +228,8 @@ def log_loss(y, p):
 def ece(y, p, bins=10):
     """Expected calibration error: average gap between predicted and actual completion rate over 10 equal-width bins."""
     y, p = np.asarray(y), np.asarray(p)
+    # Bin 0 is [0, 0.1), and a prediction of exactly 1 is pushed into the last bin.
+    # Each bin is weighted by its share of deals. Empty bins are skipped.
     idx = np.minimum((p * bins).astype(int), bins - 1)
     return float(sum(abs(p[idx == b].mean() - y[idx == b].mean()) * (idx == b).mean() for b in range(bins) if (idx == b).any()))
 
@@ -237,8 +246,11 @@ def scores(y, p):
 def cluster_bootstrap(values, groups, reps=2000, seed=SEED):
     """Mean of per-deal values with a 95% interval from resampling targets (all of a target's deals together)."""
     values, groups = np.asarray(values, dtype=float), np.asarray(groups)
+    # One row per target: the sum of its deal-level values, and how many deals it has.
     uniq, inv = np.unique(groups, return_inverse=True)
     group_sum, group_n = np.bincount(inv, weights=values), np.bincount(inv)
+    # Resample targets with replacement, then divide by the number of deals in the draw.
+    # A target with three bids counts three times, matching the Brier score.
     draws = np.random.default_rng(seed).integers(0, len(uniq), size=(reps, len(uniq)))
     boot = group_sum[draws].sum(axis=1) / group_n[draws].sum(axis=1)
     lo, hi = np.percentile(boot, [2.5, 97.5])

@@ -52,6 +52,7 @@ def play(offer, value_a, value_r, a_backed, b):
     margin = {"A": 0.0 if a_backed else b, "R": b if a_backed else 0.0}
     value = {"A": value_a, "R": value_r}
 
+    # Round to 6 decimals. Otherwise 1.30 and five steps of 0.05 miss each other in the cache from float noise.
     @lru_cache(maxsize=None)
     def node(price, leader):
         mover = "R" if leader == "A" else "A"
@@ -60,10 +61,11 @@ def play(offer, value_a, value_r, a_backed, b):
         if bid > value[mover]:                       # topping would cost more than the target is worth to the mover
             return walk
         top = node(bid, mover)                       # what happens after the mover tops
+        # Surplus is zero when the mover walks, so they only top if they win and still pay less than their value.
         surplus_if_top = value[mover] - top[1] if top[0] == mover else 0.0
         return top if surplus_if_top > 0 else walk   # max node: the mover keeps the better of top / walk
 
-    return node(round(offer, 6), "A")
+    return node(round(offer, 6), "A")                # A is ahead at the offer, so the rival bids first
 
 
 def p_original_wins(offer, a_backed, h, theta, b):

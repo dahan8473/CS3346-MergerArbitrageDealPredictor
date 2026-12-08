@@ -7,7 +7,7 @@
 import json
 from pathlib import Path
 import matplotlib
-matplotlib.use("Agg")
+matplotlib.use("Agg")  # no window; this script only writes pngs
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
@@ -29,6 +29,7 @@ order = ["Base rate", "Market (raw)", "Market (calibrated)", "LR features only",
 fig, axes = plt.subplots(1, 2, figsize=(7, 2.8), sharey=True)
 for ax, sub, title in zip(axes, ["all", "friendly"], ["All cash deals", "Friendly at announcement"]):
     m = metrics[metrics["subgroup"] == sub].set_index("model").loc[order]
+    # Accent is the primary model. Pale is the fee leakage check, which is not a candidate. Grey is the rest.
     colors = [ACCENT if n == primary else (LIGHT if "leakage" in n else MUTED) for n in m.index]
     y = np.arange(len(m))
     ax.barh(y, m["brier"], color=colors, height=0.6)
@@ -45,6 +46,7 @@ pred = pd.read_csv("data/predictions_test.csv")
 fig, ax = plt.subplots(figsize=(3.4, 3.2))
 ax.plot([0, 1], [0, 1], color=LIGHT, lw=1)
 for name, color, marker in [("Market (raw)", LIGHT, "s"), ("Market (calibrated)", MUTED, "o"), (primary, ACCENT, "D")]:
+    # rank() breaks ties. qcut on the raw probabilities fails when many deals share one number.
     bins = pd.qcut(pred[f"p_{name}"].rank(method="first"), 6, labels=False)
     g = pred.groupby(bins).agg(p=(f"p_{name}", "mean"), y=("completion", "mean"))
     ax.plot(g["p"], g["y"], marker=marker, color=color if color != LIGHT else MUTED,
@@ -96,7 +98,8 @@ ax.set_ylim(-1.4, 1.4)
 ax.axis("off")
 fig.savefig("figures/bn_expert.png")
 
-# 6. Bidding war: P(original acquirer wins the bidding) against the initial premium, at the frozen parameters
+# 6. Bidding war against the initial premium, at the frozen parameters.
+# The hostile curve multiplies by k, the chance board defences let a hostile winner through. Friendly uses k = 1.
 bw = json.loads(Path("results/bidding_war_test.json").read_text())["params"]
 premiums = np.linspace(0.0, 1.0, 101)
 fig, ax = plt.subplots(figsize=(3.4, 2.4))

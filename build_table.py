@@ -1,4 +1,4 @@
-# Build table takes the raw data and turns it into a workable formate for the project
+# Turn the SDC and Bloomberg exports into data/deals.csv: cash deals, labels, splits, and features.
 # Author(s): Daniel
 # Last Revised: 2026-11-13
 
@@ -38,6 +38,7 @@ print(len(files), "files,", len(df), "rows,", df["SDC Deal No"].duplicated().sum
 
 # clean raw data
 
+# Each print is the row count after that filter, so a bad cut shows up as the wrong number.
 # isolate on 100% cash deals
 # expected output: 10 files, 1153 rows, 0 duplicate deal numbers
 df = df[df["Percentage of Cash"] == 100]
@@ -49,7 +50,8 @@ df = df[df["Deal Status"].isin(["Completed", "Withdrawn"])]
 print(len(files), "files,", len(df), "rows,", df["SDC Deal No"].duplicated().sum(), "duplicate deal numbers")
 
 
-# drop penny stocks
+# Drop penny stocks. ~(price < 1) keeps a missing price, because NaN < 1 is False.
+# A filter of price >= 1 would throw those rows out. Exactly $1 stays in.
 # expected output: 10 files, 1100 rows, 0 duplicate deal numbers
 df = df[~(df["Target Share Price 4 Weeks Prior to Announcement (USD)"] < 1)]
 print(len(files), "files,", len(df), "rows,", df["SDC Deal No"].duplicated().sum(), "duplicate deal numbers")
@@ -62,7 +64,7 @@ df["completion"] = (df["Deal Status"] == "Completed").astype(int)
 
 year = df["Date Announced"].dt.year
 assert df.groupby(year)["completion"].min().eq(0).all(), "Every year must have a failure"
-df["split"] = "train"
+df["split"] = "train"                                  # 2015-2019; the next two lines overwrite val and test
 df.loc[year.between(2020, 2021), "split"] = "val"      # 2020-2021 -> validation
 df.loc[year.between(2022, 2024), "split"] = "test"     # 2022-2024 -> test
 
@@ -78,7 +80,9 @@ offer = df["Initial Offer Price (USD)"]
 prior_4_weeks = df["Target Share Price 4 Weeks Prior to Announcement (USD)"]
 after_1_day = df["Target Stock Price 1 Day After Announcement (USD)"]
 
-# denominator gets extremely small when offer is just a few cents above 4 week prior price
+# Share of the gap (pre-deal price to the offer) that the day-after price has closed.
+# The denominator gets tiny when the offer is only a few cents above the 4-week price, which is why
+# mip_valid below requires the gap to be more than 2% of the offer.
 df["mip"] = (after_1_day - prior_4_weeks) / (offer - prior_4_weeks)
 
 # Gap between offer and 4-week prior price must exceed 2% of the offer.
@@ -127,6 +131,8 @@ def clean_name(name):
 
 # candidate matches: same target 6-digit CUSIP, announced within 30 days
 deals = df.reset_index()[["index", "Target 6-digit CUSIP", "Date Announced", "Acquiror Full Name"]]
+# Excel stores some CUSIPs as numbers and drops a leading zero. zfill puts it back
+# so the merge hits Bloomberg's 6-character ids.
 deals["cusip6"] = deals["Target 6-digit CUSIP"].astype(str).str.upper().str.zfill(6)
 cand = deals.merge(bb[["cusip6", "Announce Date", "Acquirer Name", "initial_attitude"]], on="cusip6")
 cand = cand[(cand["Announce Date"] - cand["Date Announced"]).dt.days.abs() <= 30].copy()
@@ -149,7 +155,7 @@ sdc_hostile = df["Deal Attitude"].isin(["Hostile", "Unsolicited"])
 df["hostile"] = df["initial_attitude"].isin(["Hostile", "Unsolicited"]).astype(int)
 print((df["hostile"] != sdc_hostile.astype(int)).sum(), "attitudes corrected,", df["hostile"].sum(), "hostile/unsolicited at announcement")
 
-# turn tenders into a binary flag
+# The SDC column name really does end with a space. Trimming it silently matches nothing.
 # Expect 195 tender offers
 df["tender"] = (df["Tender Offer Flag "] == True).astype(int)
 print(df["tender"].sum())
@@ -169,11 +175,12 @@ print(df["financial_buyer"].sum())
 df["foreign_acquirer"] = (~(df["Acquiror Nation"] == "United States")).astype(int)
 print(df["foreign_acquirer"].sum())
 
-# label toehold: toehold is the share of the target the acquirer already owns before the deal
+# Share the acquirer already owns. A blank is treated as no stake.
 df["toehold"] = df["Percentage of Shares Held at Announcement"].fillna(0) / 100
 print(df["toehold"].sum())
 
-# label missing target termination fees
+# "Not recorded" is a separate flag from a filled-in 0. Filling first would make the missing flag useless.
+# These four fee columns stay in the CSV for the leakage check only. The main models drop them (see common.py).
 # Expect 402 missing target termination fees
 df["target_fee_missing"] = df["Target Termination Fee (USD Millions)"].isna().astype(int)
 print(df["target_fee_missing"].sum())
@@ -193,22 +200,25 @@ print(df["acquiror_fee_missing"].sum())
 df["acquiror_fee_pct"] = df["Acquiror Termination Fee (USD Millions)"].fillna(0) / df["Deal Value (USD Millions)"]
 print(df["acquiror_fee_pct"].median())
 
-# premium = (offer / price 4 weeks before) - 1, too low or two high premiums - special circumstances
+# premium = offer / price 4 weeks before - 1.
+# Clip to the training 1st and 99th percentile so one odd ratio doesn't set the scale,
+# and so validation and test don't choose the bounds. Clip leaves real NaNs as NaN.
 df["premium"] = df["Initial Offer Price (USD)"] / df["Target Share Price 4 Weeks Prior to Announcement (USD)"] - 1
 train_premium = df.loc[df["split"] == "train", "premium"]
 low, high = train_premium.quantile(0.01), train_premium.quantile(0.99)
 df["premium"] = df["premium"].clip(lower=low, upper=high)
 
-# record missing premiums
+# Flag the NaNs before the fill below. After the fill, premium_missing would be all zeros.
 # Expect 66 missing premiums
 df["premium_missing"] = df["premium"].isna().astype(int)
 print(df["premium_missing"].sum())
+# Training median only. A median over the whole file would use validation and test.
 df["premium"] = df["premium"].fillna(train_premium.median())
 
-# label log deal value to compress extremes
+# Log of deal value in $ millions. The +1 keeps a zero-value deal from becoming -inf.
 df["log_deal_value"] = np.log(df["Deal Value (USD Millions)"] + 1)
 
-# label same industry takeovers
+# Exact primary SIC match. Two banks with different 4-digit codes are not the same industry here.
 # Expect 266 same industry takeovers
 df["same_industry"] = (df["Target Primary SIC"] == df["Acquiror Primary SIC"]).astype(int)
 print(df["same_industry"].sum())
@@ -219,7 +229,7 @@ sic = pd.read_csv("data/sic1987_all.csv")
 sic = sic.loc[sic["Level"] == 4].copy()   # 4 digit industry codes
 assert len(sic) == 1005
 
-# formate columns code -> int and title -> lowercase and stripped
+# code as an int, title lowercased and stripped, for the name lookup below
 sic["code_int"] = sic["code"].astype(int)
 sic["title_clean"] = sic["title"].str.lower().str.strip()
 target_sic_clean = df["Target Primary SIC"].str.lower().str.strip()
@@ -251,7 +261,11 @@ assert set(sic_overrides.values()).issubset(set(sic["code_int"]))
 target_sic = target_sic.fillna(df["Target Primary SIC"].map(sic_overrides))
 assert target_sic[df["Target Primary SIC"].isin(sic_overrides)].notna().all()
 
-# industry code ranges
+# SIC ranges where a regulator can block a cash deal.
+# banks: commercial and savings banks, plus bank holding companies (6712).
+# insurance: carriers through agents (6310-6411). utilities: electric, gas, water (49xx).
+# telecom_media: phone, radio, TV, cable (48xx). pharma_health: drug makers (2834-2836) and health services (80xx).
+# defense: missiles (376x) and search/navigation (3812). airlines: scheduled air transport (4512).
 df["banks"] = (target_sic.between(6020, 6036) | (target_sic == 6712)).astype(int)
 df["insurance"] = target_sic.between(6310, 6411).astype(int)
 df["utilities"] = target_sic.between(4900, 4991).astype(int)
@@ -268,8 +282,8 @@ print(df[SECTOR_FLAGS].sum())
 
 
 
-# the prediction happens on day + 1 after announcement
-# remove columns that wouldnt be known
+# Kept out of deals.csv: status and dates, the rival-bid columns, the final price change, and the synopsis.
+# The synopsis can name the result. bidding_war.py reads the rival-bid flag from the raw SDC files on its own.
 
 # print(list(df.columns))
 
@@ -340,6 +354,7 @@ BANNED = [
     'Deal Synopsis'
 ]
 
+# Fail if a banned column is also on the keep list, before it can be written to deals.csv.
 leaked = set(BANNED) & set(KEEP)
 assert not leaked, f"Leakage columns in output: {leaked}"
 
@@ -347,6 +362,8 @@ assert not leaked, f"Leakage columns in output: {leaked}"
 # save to CSV
 Path("data").mkdir(exist_ok=True)
 df = df[KEEP].copy()
+# Everything from "hostile" down is a model input. Columns above it are ids and raw fields for matching.
+# A text column appended after hostile would fail the finite check below.
 FEATURES = KEEP[KEEP.index("hostile"):]
 assert df[FEATURES].notna().all().all(), "Missing feature values"
 assert np.isfinite(df[FEATURES].to_numpy(dtype=float)).all(), "Nonfinite feature values"
