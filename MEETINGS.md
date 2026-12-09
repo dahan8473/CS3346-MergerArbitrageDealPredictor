@@ -69,7 +69,7 @@ CS3346A Group 32. A log of the meetings held during the project. For each meetin
 **Discussed**
 - Jay's progress on the dashboard, including its light and dark modes.
 - Structure of the report: what is included, and who writes each section and makes each figure.
-- Plan for the presentation.
+- Script and plan for the presentation.
 
 **Decided**
 - Who presents each part of the presentation, and what each person will say.
