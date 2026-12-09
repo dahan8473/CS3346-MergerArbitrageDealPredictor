@@ -1,4 +1,4 @@
-# SE3346-MergerArbitrageDealPredictor
+# CS3346-MergerArbitrageDealPredictor
 
 CS3346A Group 32. When a company agrees to be bought for cash, its stock trades a little below the offer. That gap (the merger arbitrage spread) implies a market probability that the deal closes. We ask whether deal features predict completion better than the spread does, using all-cash acquisitions of US public companies announced 2015-2024.
 
